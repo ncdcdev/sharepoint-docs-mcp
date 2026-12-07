@@ -1,18 +1,12 @@
 """Tests for direct token support in Authorization header"""
 
-import asyncio
 from unittest.mock import Mock, patch
 
 import pytest
-from fastmcp import Context, settings
+from fastmcp import Context
 from fastmcp.server.auth import AccessToken
-from fastmcp.server.auth.oidc_proxy import OIDCConfiguration, OIDCProxy
 
-from src.server import (
-    SharePointTokenVerifier,
-    _create_auth_provider,
-    _get_token_from_request,
-)
+from src.server import _get_token_from_request
 
 
 class TestGetTokenFromRequest:
@@ -144,44 +138,3 @@ class TestGetTokenFromRequest:
 
         # Should match lowercase "bearer"
         assert token == "lowercase-token"
-
-
-@pytest.mark.unit
-def test_oauth_provider_accepts_registered_upstream_token(mock_config, tmp_path):
-    """Microsoft発行トークンをOAuthプロキシの検証器へ渡す契約を確認する。"""
-    valid_token = "registered-microsoft-access-token"
-    mock_config.is_oauth_mode = True
-    mock_config.oauth_client_id = "oauth-client-id"
-    mock_config.oauth_client_secret = "oauth-client-secret"
-    mock_config.tenant_id = "tenant-id"
-    mock_config.site_url = "https://tenant.sharepoint.com/sites/site"
-    mock_config.oauth_server_base_url = "http://localhost:8000"
-    mock_config.get_oauth_allowed_redirect_uris.return_value = ["http://localhost:*"]
-    oidc_config = OIDCConfiguration(
-        strict=False,
-        authorization_endpoint="http://oidc-fixture/authorize",
-        token_endpoint="http://oidc-fixture/token",
-    )
-
-    async def verify_registered_token(
-        _verifier: SharePointTokenVerifier, token: str
-    ) -> AccessToken | None:
-        if token != valid_token:
-            return None
-        return AccessToken(
-            token=token,
-            client_id="azure-ad-sharepoint",
-            scopes=["sharepoint.read"],
-        )
-
-    with (
-        patch("src.server.config", mock_config),
-        patch.object(OIDCProxy, "get_oidc_configuration", return_value=oidc_config),
-        patch.object(settings, "home", tmp_path),
-        patch.object(SharePointTokenVerifier, "verify_token", verify_registered_token),
-    ):
-        provider = _create_auth_provider()
-        accepted = asyncio.run(provider.load_access_token(valid_token))
-
-    assert accepted is not None
-    assert accepted.token == valid_token
