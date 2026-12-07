@@ -16,14 +16,15 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    "cryptography>=45.0.7",
-    "fastmcp>=2.12.4",
+    "cryptography>=50.0.0",
+    # BizAIgentはMicrosoft発行のアクセストークンを直接渡す。2.13以降のOAuthプロキシは自身が発行したトークンを要求する。
+    "fastmcp>=2.12.4,<2.13",
     "httpx>=0.28.1",
-    "mcp[cli]>=1.14.0",
+    "mcp[cli]>=1.30.0,<2",
     "openpyxl>=3.1.0",
-    "pyjwt>=2.10.1",
-    "python-dotenv>=1.1.1",
-    "requests>=2.32.5",
+    "pyjwt>=2.15.0",
+    "python-dotenv>=1.2.2",
+    "requests>=2.33.0",
     "typer[all]>=0.17.4",
 ]
 
@@ -31,7 +32,7 @@ dependencies = [
 dev = [
     "ruff>=0.8.0",
     "ty>=0.0.1a16",
-    "pytest>=8.0.0",
+    "pytest>=9.0.3",
     "pytest-cov>=4.0.0",
     "pytest-mock>=3.12.0",
 ]
