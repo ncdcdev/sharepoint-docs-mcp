@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Breaking**: In OAuth mode, tokens passed directly in the Authorization header are accepted only when `SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true` is set. By default, only tokens issued through the FastMCP OAuth flow are accepted
+
+### Security
+- Upgraded FastMCP to 3.x (3.2.0 or later) and updated dependencies with security advisories
+
 ## [0.5.0] - 2026-02-11
 
 ### Added
@@ -37,5 +45,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Initial release with SharePoint Excel operations support.
 
+[Unreleased]: https://github.com/ncdcdev/sharepoint-docs-mcp/compare/v0.5.2...HEAD
 [0.5.0]: https://github.com/ncdcdev/sharepoint-docs-mcp/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/ncdcdev/sharepoint-docs-mcp/releases/tag/v0.4.0
