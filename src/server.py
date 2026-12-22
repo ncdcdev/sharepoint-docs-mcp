@@ -238,11 +238,15 @@ def _get_auth_client() -> SharePointCertificateAuth | None:
 
 
 def _get_token_from_request(ctx: Context | None = None) -> str | None:
-    """Get token from Authorization header or FastMCP context
+    """Get token from FastMCP context or Authorization header
 
     Tries to get token in the following order:
-    1. From Authorization header (direct token approach)
-    2. From FastMCP's OAuth flow (get_access_token)
+    1. From FastMCP's OAuth context (get_access_token)
+    2. From Authorization header (direct token approach)
+
+    The FastMCP context comes first because, with the OAuth proxy sign-in,
+    the Authorization header carries the JWT issued by the proxy, not the
+    Microsoft token for SharePoint.
 
     Args:
         ctx: FastMCP context (optional)
@@ -250,7 +254,11 @@ def _get_token_from_request(ctx: Context | None = None) -> str | None:
     Returns:
         Token string if available, None otherwise
     """
-    # Try to get from HTTP header first (direct token)
+    access_token = get_access_token()
+    if access_token:
+        logging.info("Token retrieved from FastMCP OAuth context")
+        return access_token.token
+
     if ctx:
         try:
             request = get_http_request()
@@ -269,12 +277,6 @@ def _get_token_from_request(ctx: Context | None = None) -> str | None:
                     return token
                 else:
                     logging.warning("Empty token in Authorization header")
-
-    # Fallback to FastMCP's OAuth flow token
-    access_token = get_access_token()
-    if access_token:
-        logging.info("Token retrieved from FastMCP OAuth context")
-        return access_token.token
 
     return None
 

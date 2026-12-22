@@ -14,14 +14,14 @@ class TestGetTokenFromRequest:
 
     @pytest.mark.unit
     def test_get_token_from_authorization_header(self):
-        """Test token retrieval from Authorization header"""
-        # Mock get_http_request from dependencies
+        """Test token retrieval from Authorization header when FastMCP context has no token"""
         mock_ctx = Mock(spec=Context)
         mock_request = Mock()
         mock_request.headers = {"Authorization": "Bearer test-token-from-header"}
 
         with patch("src.server.get_http_request", return_value=mock_request):
-            token = _get_token_from_request(mock_ctx)
+            with patch("src.server.get_access_token", return_value=None):
+                token = _get_token_from_request(mock_ctx)
 
         assert token == "test-token-from-header"
 
@@ -58,22 +58,24 @@ class TestGetTokenFromRequest:
         assert token == "test-oauth-token"
 
     @pytest.mark.unit
-    def test_priority_authorization_header_over_oauth(self):
-        """Test that Authorization header takes priority over OAuth context"""
-        # Mock get_http_request from dependencies
+    def test_priority_oauth_context_over_authorization_header(self):
+        """Test that FastMCP OAuth context takes priority over Authorization header
+
+        With the OAuth proxy sign-in, the Authorization header carries the JWT issued
+        by the proxy, while the FastMCP context carries the Microsoft token for SharePoint.
+        """
         mock_ctx = Mock(spec=Context)
         mock_request = Mock()
-        mock_request.headers = {"Authorization": "Bearer header-token"}
+        mock_request.headers = {"Authorization": "Bearer proxy-issued-jwt"}
 
         mock_access_token = Mock(spec=AccessToken)
-        mock_access_token.token = "oauth-token"
+        mock_access_token.token = "sharepoint-token"
 
         with patch("src.server.get_http_request", return_value=mock_request):
             with patch("src.server.get_access_token", return_value=mock_access_token):
                 token = _get_token_from_request(mock_ctx)
 
-        # Authorization header should take priority
-        assert token == "header-token"
+        assert token == "sharepoint-token"
 
     @pytest.mark.unit
     def test_no_token_available(self):
@@ -105,17 +107,14 @@ class TestGetTokenFromRequest:
         """Test handling of AttributeError when accessing HTTP context"""
         mock_ctx = Mock(spec=Context)
 
-        mock_access_token = Mock(spec=AccessToken)
-        mock_access_token.token = "oauth-token"
-
         with patch(
             "src.server.get_http_request",
             side_effect=AttributeError("No such attribute"),
         ):
-            with patch("src.server.get_access_token", return_value=mock_access_token):
+            with patch("src.server.get_access_token", return_value=None):
                 token = _get_token_from_request(mock_ctx)
 
-        assert token == "oauth-token"
+        assert token is None
 
     @pytest.mark.unit
     def test_empty_authorization_header(self):
