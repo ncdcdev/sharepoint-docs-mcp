@@ -5,7 +5,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse, urlsplit, urlunsplit
 
 from fastmcp import Context, FastMCP
-from fastmcp.server.auth import AccessToken, TokenVerifier
+from fastmcp.server.auth import AccessToken, MultiAuth, TokenVerifier
 from fastmcp.server.auth.oidc_proxy import OIDCProxy
 from fastmcp.server.dependencies import get_access_token, get_http_request
 from mcp.server.auth.provider import AuthorizationParams
@@ -21,23 +21,24 @@ class SharePointTokenVerifier(TokenVerifier):
     """Simple token verifier for SharePoint OAuth tokens
 
     Since SharePoint tokens have a different audience than Graph API,
-    we cannot validate them via Microsoft Graph API. Instead, we trust
-    that the token was issued by Azure AD through the OAuth flow.
+    we cannot validate them via Microsoft Graph API.
 
-    The security is maintained by:
-    1. OAuth flow validates the user with Azure AD
-    2. Token is issued directly by Azure AD (no third party)
-    3. PKCE ensures token cannot be intercepted
-    4. Token is only used within the same session
+    This verifier is used in two places:
+    1. Inside the OIDC proxy, for the Microsoft token that the proxy obtained
+       through its own OAuth flow with Azure AD (PKCE)
+    2. When SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN is enabled, for tokens passed
+       directly in the Authorization header. Nothing guarantees where such a
+       token came from, so enable it only when the server is reachable only
+       from trusted clients.
 
     Note:
-        This is a simplified verifier that trusts the OAuth flow and does not perform
-        cryptographic validation of the token. No signature or claims are checked.
-        Use with caution and only in environments where the OAuth flow is strictly controlled.
+        This is a simplified verifier that does not perform cryptographic
+        validation of the token. No signature or claims are checked.
+        SharePoint rejects invalid tokens when the tools call its API.
     """
 
     async def verify_token(self, token: str) -> AccessToken | None:
-        """Accept any non-empty token from Azure AD OAuth flow"""
+        """Accept any non-empty token"""
         if not token or not isinstance(token, str):
             return None
 
@@ -45,12 +46,10 @@ class SharePointTokenVerifier(TokenVerifier):
         # TODO: Consider adding minimal claim validation (e.g., issuer, expiration) if possible,
         # even without signature verification.
         logging.warning(
-            "Accepting SharePoint token without full cryptographic validation. "
-            "This relies on the security of the OIDC proxy flow."
+            "Accepting SharePoint token without full cryptographic validation."
         )
 
         # Create AccessToken with minimal validation
-        # The token was obtained through secure OAuth flow, so we trust it
         return AccessToken(
             token=token,
             client_id="azure-ad-sharepoint",
@@ -169,19 +168,35 @@ def _create_auth_provider():
                 "No client redirect URIs will be allowed, which will likely cause authentication to fail."
             )
 
-        return AzureOIDCProxyForSharePoint(
+        required_scopes = [
+            f"https://{tenant_name}.sharepoint.com/.default",  # SharePoint API access
+            "offline_access",  # Refresh token support
+        ]
+        oauth_proxy = AzureOIDCProxyForSharePoint(
             config_url=config_url,
             client_id=config.oauth_client_id,
             client_secret=config.oauth_client_secret,
             base_url=config.oauth_server_base_url,
             redirect_path="/auth/callback",
-            required_scopes=[
-                f"https://{tenant_name}.sharepoint.com/.default",  # SharePoint API access
-                "offline_access",  # Refresh token support
-            ],
+            required_scopes=required_scopes,
             # Allow MCP client redirect URIs from environment configuration
             allowed_client_redirect_uris=allowed_uris,
         )
+
+        # MultiAuth tries the proxy first, then the direct token verifier if enabled
+        direct_token_verifiers: list[TokenVerifier] = []
+        if config.oauth_allow_direct_token:
+            logging.warning(
+                "SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN is enabled. Tokens passed directly "
+                "in the Authorization header are accepted without validation. "
+                "Enable this only when the server is reachable only from trusted clients."
+            )
+            # The verifier grants the required scopes so that FastMCP's scope check passes
+            direct_token_verifiers.append(
+                SharePointTokenVerifier(required_scopes=required_scopes)
+            )
+
+        return MultiAuth(server=oauth_proxy, verifiers=direct_token_verifiers)
     else:
         # Certificate mode: No MCP server authentication
         return None

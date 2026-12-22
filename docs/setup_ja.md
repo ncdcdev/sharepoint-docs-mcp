@@ -101,6 +101,11 @@ SHAREPOINT_OAUTH_SERVER_BASE_URL=http://localhost:8000
 # SHAREPOINT_OAUTH_ALLOWED_REDIRECT_URIS=http://localhost:*,http://127.0.0.1:*
 # 本番環境用（例: Claude.ai統合）:
 # SHAREPOINT_OAUTH_ALLOWED_REDIRECT_URIS=https://claude.ai/*,https://*.anthropic.com/*
+
+# Authorizationヘッダーで直接渡されたトークンを受け付ける（「認証フロー」の方法2）
+# トークンを検証しないため、信頼できるクライアントだけがサーバーに届く環境でのみ有効にしてください
+# デフォルト: false（FastMCP OAuthフローで発行したトークンだけを受け付ける）
+# SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true
 ```
 
 ## 証明書の作成
@@ -212,6 +217,7 @@ rm cert/certificate.csr
 
 **重要**: この方法は `--transport http` モードが必要です。stdioモード（Claude Desktopなどの標準MCPクライアントで使用）では利用できません。
 
+- `SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true` を設定する（デフォルトでは無効）
 - 外部でアクセストークンを取得（Azure CLI、カスタムスクリプトなど）
 - HTTP経由でMCPツールを呼び出す際に `Authorization: Bearer <token>` HTTPヘッダーでトークンを渡す
 - サーバーはOAuthフローを実行せず、提供されたトークンを直接使用
@@ -231,7 +237,7 @@ curl -X POST http://localhost:8000/mcp \
 
 **注意**: 標準MCPクライアント（Claude Desktopなど）はstdioトランスポートを使用するため、この方法は使用できません。標準MCPクライアントには方法1（FastMCP OAuthフロー）を使用してください。
 
-**セキュリティ上の注意**: トークンが必要なSharePointスコープ（`https://<tenant>.sharepoint.com/.default`）を持つことを確認し、トークンの有効性と更新を自分で管理してください。
+**セキュリティ上の注意**: トークンが必要なSharePointスコープ（`https://<tenant>.sharepoint.com/.default`）を持つことを確認し、トークンの有効性と更新を自分で管理してください。サーバーはトークンの署名やクレームを検証せず、そのままSharePointに渡します。この方法は、信頼できるクライアントだけがサーバーに届く環境でのみ有効にしてください。
 
 ## ツール説明文のカスタマイズ
 

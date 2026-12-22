@@ -1,12 +1,57 @@
-"""Tests for direct token support in Authorization header"""
+"""Tests for OAuth mode token handling (token retrieval and auth provider)"""
 
+import asyncio
+import os
 from unittest.mock import Mock, patch
 
+import fastmcp
 import pytest
 from fastmcp import Context
 from fastmcp.server.auth import AccessToken
+from fastmcp.server.auth.oidc_proxy import OIDCConfiguration, OIDCProxy
 
-from src.server import _get_token_from_request
+from src.config import SharePointConfig
+from src.server import _create_auth_provider, _get_token_from_request
+
+TENANT_ID = "test-tenant-id"
+SERVER_BASE_URL = "http://localhost:8000"
+SHAREPOINT_SCOPES = ["https://test.sharepoint.com/.default", "offline_access"]
+AZURE_OIDC_CONFIG = OIDCConfiguration(
+    strict=False,
+    issuer=f"https://login.microsoftonline.com/{TENANT_ID}/v2.0",
+    authorization_endpoint=f"https://login.microsoftonline.com/{TENANT_ID}/oauth2/v2.0/authorize",
+    token_endpoint=f"https://login.microsoftonline.com/{TENANT_ID}/oauth2/v2.0/token",
+    jwks_uri=f"https://login.microsoftonline.com/{TENANT_ID}/discovery/v2.0/keys",
+)
+
+
+@pytest.fixture
+def create_oauth_provider(tmp_path, monkeypatch):
+    """Create the OAuth mode auth provider without fetching the Azure AD OIDC config"""
+    # The OAuth proxy stores registered clients under FastMCP's home directory
+    monkeypatch.setattr(fastmcp.settings, "home", tmp_path)
+
+    def _create(allow_direct_token: bool):
+        env = {
+            "SHAREPOINT_AUTH_MODE": "oauth",
+            "SHAREPOINT_BASE_URL": "https://test.sharepoint.com",
+            "SHAREPOINT_TENANT_ID": TENANT_ID,
+            "SHAREPOINT_OAUTH_CLIENT_ID": "test-client-id",
+            "SHAREPOINT_OAUTH_CLIENT_SECRET": "test-client-secret",
+            "SHAREPOINT_OAUTH_SERVER_BASE_URL": SERVER_BASE_URL,
+            "SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN": str(allow_direct_token).lower(),
+        }
+        with patch.dict(os.environ, env, clear=True):
+            oauth_config = SharePointConfig()
+        with (
+            patch("src.server.config", oauth_config),
+            patch.object(
+                OIDCProxy, "get_oidc_configuration", return_value=AZURE_OIDC_CONFIG
+            ),
+        ):
+            return _create_auth_provider()
+
+    return _create
 
 
 class TestGetTokenFromRequest:
@@ -143,3 +188,28 @@ class TestGetTokenFromRequest:
 
         # Should match lowercase "bearer"
         assert token == "lowercase-token"
+
+
+class TestCreateAuthProvider:
+    """_create_auth_provider function tests (OAuth mode)"""
+
+    @pytest.mark.unit
+    def test_direct_token_rejected_by_default(self, create_oauth_provider):
+        """Test that tokens not issued by the OAuth proxy are rejected by default"""
+        provider = create_oauth_provider(allow_direct_token=False)
+
+        access_token = asyncio.run(provider.verify_token("token-from-azure-ad"))
+
+        assert access_token is None
+
+    @pytest.mark.unit
+    def test_direct_token_accepted_when_allowed(self, create_oauth_provider):
+        """Test that direct tokens are accepted when SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN is true"""
+        provider = create_oauth_provider(allow_direct_token=True)
+
+        access_token = asyncio.run(provider.verify_token("token-from-azure-ad"))
+
+        assert access_token is not None
+        assert access_token.token == "token-from-azure-ad"
+        # FastMCP rejects requests whose token lacks the required scopes
+        assert set(SHAREPOINT_SCOPES) <= set(access_token.scopes)

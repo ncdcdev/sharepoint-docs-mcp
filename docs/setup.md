@@ -101,6 +101,11 @@ SHAREPOINT_OAUTH_SERVER_BASE_URL=http://localhost:8000
 # SHAREPOINT_OAUTH_ALLOWED_REDIRECT_URIS=http://localhost:*,http://127.0.0.1:*
 # For production (e.g., Claude.ai integration):
 # SHAREPOINT_OAUTH_ALLOWED_REDIRECT_URIS=https://claude.ai/*,https://*.anthropic.com/*
+
+# Accept tokens passed directly in the Authorization header (Method 2 in "Authentication Flow")
+# Tokens are not validated, so enable only when the server is reachable only from trusted clients
+# Default: false (only tokens issued through the FastMCP OAuth flow are accepted)
+# SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true
 ```
 
 ## Certificate Creation
@@ -212,6 +217,7 @@ For advanced scenarios such as testing, custom integrations, or existing token m
 
 **Important**: This method requires `--transport http` mode. It is not available in stdio mode (used by Claude Desktop and similar MCP clients).
 
+- Set `SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true` (disabled by default)
 - Acquire an access token externally (e.g., via Azure CLI, custom script)
 - Pass the token in the `Authorization: Bearer <token>` HTTP header when calling MCP tools via HTTP
 - The server uses the provided token directly without performing the OAuth flow
@@ -231,7 +237,7 @@ curl -X POST http://localhost:8000/mcp \
 
 **Note**: Standard MCP clients (Claude Desktop, etc.) use stdio transport and cannot use this method. Use Method 1 (FastMCP OAuth Flow) for standard MCP clients.
 
-**Security Consideration**: Ensure your token has the required SharePoint scopes (`https://<tenant>.sharepoint.com/.default`) and manage token validity/refresh yourself.
+**Security Consideration**: Ensure your token has the required SharePoint scopes (`https://<tenant>.sharepoint.com/.default`) and manage token validity/refresh yourself. The server does not validate the token's signature or claims and passes it to SharePoint as is. Enable this method only when the server is reachable only from trusted clients.
 
 ## Tool Description Customization
 
