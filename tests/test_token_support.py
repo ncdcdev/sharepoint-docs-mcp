@@ -2,13 +2,16 @@
 
 import asyncio
 import os
+import re
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import fastmcp
 import pytest
-from fastmcp import Context
+from fastmcp import Context, FastMCP
 from fastmcp.server.auth import AccessToken
 from fastmcp.server.auth.oidc_proxy import OIDCConfiguration, OIDCProxy
+from starlette.testclient import TestClient
 
 from src.config import SharePointConfig
 from src.server import _create_auth_provider, _get_token_from_request
@@ -213,3 +216,55 @@ class TestCreateAuthProvider:
         assert access_token.token == "token-from-azure-ad"
         # FastMCP rejects requests whose token lacks the required scopes
         assert set(SHAREPOINT_SCOPES) <= set(access_token.scopes)
+
+    @pytest.mark.unit
+    def test_upstream_authorize_url_excludes_resource(self, create_oauth_provider):
+        """Test that the resource parameter from MCP clients is not sent to Azure AD
+
+        Azure AD v2.0 doesn't support the 'resource' parameter (RFC 8707).
+        """
+        provider = create_oauth_provider(allow_direct_token=False)
+        app = FastMCP("test", auth=provider).http_app()
+        client_redirect_uri = "http://localhost:1234/callback"
+
+        with TestClient(app, base_url=SERVER_BASE_URL) as client:
+            registration = client.post(
+                "/register",
+                json={
+                    "redirect_uris": [client_redirect_uri],
+                    "token_endpoint_auth_method": "none",
+                },
+            )
+            authorize = client.get(
+                "/authorize",
+                params={
+                    "response_type": "code",
+                    "client_id": registration.json()["client_id"],
+                    "redirect_uri": client_redirect_uri,
+                    "code_challenge": "a" * 43,
+                    "code_challenge_method": "S256",
+                    "state": "test-state",
+                    "scope": " ".join(SHAREPOINT_SCOPES),
+                    "resource": f"{SERVER_BASE_URL}/mcp",
+                },
+                follow_redirects=False,
+            )
+            consent_url = authorize.headers["location"]
+            consent_page = client.get(consent_url)
+            csrf_token = re.search(
+                r'name="csrf_token" value="([^"]+)"', consent_page.text
+            )
+            assert csrf_token is not None
+            approval = client.post(
+                "/consent",
+                data={
+                    "txn_id": parse_qs(urlsplit(consent_url).query)["txn_id"][0],
+                    "action": "approve",
+                    "csrf_token": csrf_token.group(1),
+                },
+                follow_redirects=False,
+            )
+
+        upstream_url = approval.headers["location"]
+        assert upstream_url.startswith(str(AZURE_OIDC_CONFIG.authorization_endpoint))
+        assert "resource" not in parse_qs(urlsplit(upstream_url).query)

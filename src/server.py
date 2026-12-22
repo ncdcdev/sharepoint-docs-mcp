@@ -2,13 +2,12 @@ import base64
 import logging
 import sys
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlparse, urlsplit, urlunsplit
+from urllib.parse import urlparse
 
 from fastmcp import Context, FastMCP
 from fastmcp.server.auth import AccessToken, MultiAuth, TokenVerifier
 from fastmcp.server.auth.oidc_proxy import OIDCProxy
 from fastmcp.server.dependencies import get_access_token, get_http_request
-from mcp.server.auth.provider import AuthorizationParams
 
 from src.config import config
 from src.error_messages import handle_sharepoint_error
@@ -59,12 +58,7 @@ class SharePointTokenVerifier(TokenVerifier):
 
 
 class AzureOIDCProxyForSharePoint(OIDCProxy):
-    """Custom OIDC Proxy for Azure AD that removes unsupported 'resource' parameter
-
-    Azure AD v2.0 doesn't support the 'resource' parameter (RFC 8707).
-    This custom provider overrides the authorize method to remove it and
-    uses SharePointTokenVerifier for token validation.
-    """
+    """Custom OIDC Proxy for Azure AD that uses SharePointTokenVerifier for token validation"""
 
     def get_token_verifier(
         self,
@@ -82,39 +76,6 @@ class AzureOIDCProxyForSharePoint(OIDCProxy):
         """
         return SharePointTokenVerifier(
             required_scopes=required_scopes or self.required_scopes or []
-        )
-
-    async def authorize(
-        self,
-        client,
-        params: AuthorizationParams,
-    ) -> str:
-        """Override authorize to remove resource parameter (Azure AD v2.0 doesn't support it)"""
-        # Get the standard authorization URL from parent class
-        upstream_url = await super().authorize(client, params)
-
-        # Parse the URL to check for 'resource' parameter
-        parsed = urlsplit(upstream_url)
-        query_params = parse_qs(parsed.query, keep_blank_values=True)
-
-        # If 'resource' parameter doesn't exist, return URL as-is
-        if "resource" not in query_params:
-            return upstream_url
-
-        # Remove 'resource' parameter (Azure AD v2.0 doesn't support RFC 8707)
-        del query_params["resource"]
-
-        # Rebuild query string (urlencode with doseq=True handles list values)
-        new_query = urlencode(
-            query_params,
-            doseq=True,
-        )
-
-        # Reconstruct and return the URL
-        return str(
-            urlunsplit(
-                (parsed.scheme, parsed.netloc, parsed.path, new_query, parsed.fragment)
-            )
         )
 
 
@@ -159,7 +120,6 @@ def _create_auth_provider():
         # Azure AD OIDC configuration URL (v2.0)
         config_url = f"https://login.microsoftonline.com/{config.tenant_id}/v2.0/.well-known/openid-configuration"
 
-        # Use custom OIDC Proxy that removes unsupported 'resource' parameter for Azure AD v2.0
         allowed_uris = config.get_oauth_allowed_redirect_uris()
         logging.info(f"OAuth allowed redirect URIs: {allowed_uris}")
         if allowed_uris == []:
@@ -181,6 +141,8 @@ def _create_auth_provider():
             required_scopes=required_scopes,
             # Allow MCP client redirect URIs from environment configuration
             allowed_client_redirect_uris=allowed_uris,
+            # Azure AD v2.0 doesn't support the 'resource' parameter (RFC 8707)
+            forward_resource=False,
         )
 
         # MultiAuth tries the proxy first, then the direct token verifier if enabled
