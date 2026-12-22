@@ -79,10 +79,13 @@ class TestGetTokenFromRequest:
     def test_no_token_available(self):
         """Test when no token is available from any source"""
         mock_ctx = Mock(spec=Context)
-        mock_ctx.get_http_request.side_effect = RuntimeError("Not in HTTP context")
 
-        with patch("src.server.get_access_token", return_value=None):
-            token = _get_token_from_request(mock_ctx)
+        with patch(
+            "src.server.get_http_request",
+            side_effect=RuntimeError("Not in HTTP context"),
+        ):
+            with patch("src.server.get_access_token", return_value=None):
+                token = _get_token_from_request(mock_ctx)
 
         assert token is None
 
@@ -101,13 +104,16 @@ class TestGetTokenFromRequest:
     def test_attribute_error_handling(self):
         """Test handling of AttributeError when accessing HTTP context"""
         mock_ctx = Mock(spec=Context)
-        mock_ctx.get_http_request.side_effect = AttributeError("No such attribute")
 
         mock_access_token = Mock(spec=AccessToken)
         mock_access_token.token = "oauth-token"
 
-        with patch("src.server.get_access_token", return_value=mock_access_token):
-            token = _get_token_from_request(mock_ctx)
+        with patch(
+            "src.server.get_http_request",
+            side_effect=AttributeError("No such attribute"),
+        ):
+            with patch("src.server.get_access_token", return_value=mock_access_token):
+                token = _get_token_from_request(mock_ctx)
 
         assert token == "oauth-token"
 
@@ -117,10 +123,10 @@ class TestGetTokenFromRequest:
         mock_ctx = Mock(spec=Context)
         mock_request = Mock()
         mock_request.headers = {"Authorization": ""}
-        mock_ctx.get_http_request.return_value = mock_request
 
-        with patch("src.server.get_access_token", return_value=None):
-            token = _get_token_from_request(mock_ctx)
+        with patch("src.server.get_http_request", return_value=mock_request):
+            with patch("src.server.get_access_token", return_value=None):
+                token = _get_token_from_request(mock_ctx)
 
         assert token is None
 
