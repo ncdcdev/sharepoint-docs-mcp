@@ -28,26 +28,34 @@ AZURE_OIDC_CONFIG = OIDCConfiguration(
 )
 
 
+def create_oauth_config(allow_direct_token: str | None = None) -> SharePointConfig:
+    """Create the OAuth mode config
+
+    SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN is left unset when allow_direct_token is None.
+    """
+    env = {
+        "SHAREPOINT_AUTH_MODE": "oauth",
+        "SHAREPOINT_BASE_URL": "https://test.sharepoint.com",
+        "SHAREPOINT_TENANT_ID": TENANT_ID,
+        "SHAREPOINT_OAUTH_CLIENT_ID": "test-client-id",
+        "SHAREPOINT_OAUTH_CLIENT_SECRET": "test-client-secret",
+        "SHAREPOINT_OAUTH_SERVER_BASE_URL": SERVER_BASE_URL,
+    }
+    if allow_direct_token is not None:
+        env["SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN"] = allow_direct_token
+    with patch.dict(os.environ, env, clear=True):
+        return SharePointConfig()
+
+
 @pytest.fixture
 def create_oauth_provider(tmp_path, monkeypatch):
     """Create the OAuth mode auth provider without fetching the Azure AD OIDC config"""
     # The OAuth proxy stores registered clients under FastMCP's home directory
     monkeypatch.setattr(fastmcp.settings, "home", tmp_path)
 
-    def _create(allow_direct_token: bool):
-        env = {
-            "SHAREPOINT_AUTH_MODE": "oauth",
-            "SHAREPOINT_BASE_URL": "https://test.sharepoint.com",
-            "SHAREPOINT_TENANT_ID": TENANT_ID,
-            "SHAREPOINT_OAUTH_CLIENT_ID": "test-client-id",
-            "SHAREPOINT_OAUTH_CLIENT_SECRET": "test-client-secret",
-            "SHAREPOINT_OAUTH_SERVER_BASE_URL": SERVER_BASE_URL,
-            "SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN": str(allow_direct_token).lower(),
-        }
-        with patch.dict(os.environ, env, clear=True):
-            oauth_config = SharePointConfig()
+    def _create(allow_direct_token: str | None = None):
         with (
-            patch("src.server.config", oauth_config),
+            patch("src.server.config", create_oauth_config(allow_direct_token)),
             patch.object(
                 OIDCProxy, "get_oidc_configuration", return_value=AZURE_OIDC_CONFIG
             ),
@@ -198,8 +206,8 @@ class TestCreateAuthProvider:
 
     @pytest.mark.unit
     def test_direct_token_rejected_by_default(self, create_oauth_provider):
-        """Test that tokens not issued by the OAuth proxy are rejected by default"""
-        provider = create_oauth_provider(allow_direct_token=False)
+        """Test that tokens not issued by the OAuth proxy are rejected when SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN is unset"""
+        provider = create_oauth_provider()
 
         access_token = asyncio.run(provider.verify_token("token-from-azure-ad"))
 
@@ -208,7 +216,7 @@ class TestCreateAuthProvider:
     @pytest.mark.unit
     def test_direct_token_accepted_when_allowed(self, create_oauth_provider):
         """Test that direct tokens are accepted when SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN is true"""
-        provider = create_oauth_provider(allow_direct_token=True)
+        provider = create_oauth_provider(allow_direct_token="true")
 
         access_token = asyncio.run(provider.verify_token("token-from-azure-ad"))
 
@@ -223,7 +231,7 @@ class TestCreateAuthProvider:
 
         Azure AD v2.0 doesn't support the 'resource' parameter (RFC 8707).
         """
-        provider = create_oauth_provider(allow_direct_token=False)
+        provider = create_oauth_provider()
         app = FastMCP("test", auth=provider).http_app()
         client_redirect_uri = "http://localhost:1234/callback"
 
