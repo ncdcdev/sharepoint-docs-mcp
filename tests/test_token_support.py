@@ -38,6 +38,7 @@ CLIENT_REDIRECT_URI = "http://localhost:1234/callback"
 # Stand-ins for the Microsoft tokens for SharePoint that Azure AD issues
 MICROSOFT_TOKEN_FROM_SIGN_IN = "microsoft-token-from-sign-in"
 DIRECT_MICROSOFT_TOKEN = "direct-microsoft-token"
+MICROSOFT_TOKEN_FROM_REFRESH = "microsoft-token-from-refresh"
 
 
 def create_oauth_config(allow_direct_token: str | None = None) -> SharePointConfig:
@@ -143,6 +144,17 @@ def _approve_consent(client: TestClient, code_challenge: str) -> tuple[str, str]
 
 def _sign_in_through_proxy(client: TestClient) -> str:
     """Sign in through the OAuth proxy with Azure AD mocked; returns the JWT issued by the proxy"""
+    _, tokens = _sign_in_and_get_tokens(client, azure_ad_scope=" ".join(SHAREPOINT_SCOPES))
+    return tokens["access_token"]
+
+
+def _sign_in_and_get_tokens(
+    client: TestClient, azure_ad_scope: str
+) -> tuple[str, dict[str, Any]]:
+    """Sign in through the OAuth proxy with Azure AD mocked; returns the client ID and the proxy's token response
+
+    azure_ad_scope is the scope that the mocked Azure AD returns in its token response.
+    """
     code_verifier = secrets.token_urlsafe(32)
     code_challenge = (
         base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode()).digest())
@@ -155,7 +167,8 @@ def _sign_in_through_proxy(client: TestClient) -> str:
         "access_token": MICROSOFT_TOKEN_FROM_SIGN_IN,
         "token_type": "Bearer",
         "expires_in": 3600,
-        "scope": " ".join(SHAREPOINT_SCOPES),
+        "scope": azure_ad_scope,
+        "refresh_token": "microsoft-refresh-token-from-sign-in",
     }
     # Azure AD redirects the browser to the proxy's callback, and the proxy exchanges the code
     with patch.object(
@@ -177,7 +190,7 @@ def _sign_in_through_proxy(client: TestClient) -> str:
             "code_verifier": code_verifier,
         },
     )
-    return token.json()["access_token"]
+    return client_id, token.json()
 
 
 def _post_mcp(
@@ -422,6 +435,63 @@ class TestCreateAuthProvider:
 
         assert upstream_url.startswith(str(AZURE_OIDC_CONFIG.authorization_endpoint))
         assert "resource" not in parse_qs(urlsplit(upstream_url).query)
+
+
+class TestOAuthProxyRefresh:
+    """Refreshing tokens issued through the OAuth proxy"""
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        "azure_ad_scope",
+        [
+            " ".join(SHAREPOINT_SCOPES),
+            "https://test.sharepoint.com/AllSites.Read",
+            "https://test.sharepoint.com/AllSites.Read https://test.sharepoint.com/.default",
+        ],
+    )
+    @pytest.mark.parametrize("client_sends_scope", [True, False])
+    def test_refresh_requests_the_required_scopes(
+        self,
+        create_oauth_app,
+        search_client_class,
+        azure_ad_scope,
+        client_sends_scope,
+    ):
+        """Test that refresh asks Azure AD for the required scopes, whatever scope Azure AD returned at sign-in
+
+        The proxy stores the scopes in Azure AD's token response and reuses them on refresh.
+        This relies on overriding FastMCP's internal _translate_scopes_from_idp, so this test
+        catches a FastMCP update that stops calling it.
+        """
+        upstream_refresh = AsyncMock(
+            return_value={
+                "access_token": MICROSOFT_TOKEN_FROM_REFRESH,
+                "token_type": "Bearer",
+                "expires_in": 3600,
+                "scope": azure_ad_scope,
+                "refresh_token": "microsoft-refresh-token-from-refresh",
+            }
+        )
+        with TestClient(create_oauth_app(), base_url=SERVER_BASE_URL) as client:
+            client_id, tokens = _sign_in_and_get_tokens(client, azure_ad_scope)
+            refresh_request = {
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+                "client_id": client_id,
+            }
+            if client_sends_scope:
+                refresh_request["scope"] = " ".join(SHAREPOINT_SCOPES)
+            with patch.object(AsyncOAuth2Client, "refresh_token", upstream_refresh):
+                refreshed = client.post("/token", data=refresh_request)
+            assert refreshed.status_code == 200, refreshed.text
+            response = _call_search_tool(client, refreshed.json()["access_token"])
+
+        assert upstream_refresh.call_args.kwargs["scope"] == " ".join(SHAREPOINT_SCOPES)
+        assert response.status_code == 200
+        assert (
+            _token_sent_to_sharepoint(search_client_class)
+            == MICROSOFT_TOKEN_FROM_REFRESH
+        )
 
 
 class TestOAuthModeHttpRequests:

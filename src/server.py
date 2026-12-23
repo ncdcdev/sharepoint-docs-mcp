@@ -78,6 +78,16 @@ class AzureOIDCProxyForSharePoint(OIDCProxy):
             required_scopes=required_scopes or self.required_scopes or []
         )
 
+    def _translate_scopes_from_idp(self, scopes: list[str]) -> list[str]:
+        """Keep the requested scopes instead of the scopes Azure AD returns
+
+        The proxy stores these scopes and sends them to Azure AD when the client
+        refreshes. The scopes Azure AD returns can differ from the request (for
+        example, individual SharePoint scopes without offline_access), and then
+        refresh fails with invalid_scope or sends Azure AD different scopes.
+        """
+        return list(self.required_scopes or [])
+
 
 class SimpleTokenAuth:
     """Simple token-based authentication for OAuth mode
