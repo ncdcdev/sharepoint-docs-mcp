@@ -223,8 +223,15 @@ def _get_token_from_request(ctx: Context | None = None) -> str | None:
     """Get token from FastMCP context or Authorization header
 
     Tries to get token in the following order:
-    1. From FastMCP's OAuth context (get_access_token)
-    2. From Authorization header (direct token approach)
+    1. From FastMCP's auth context (get_access_token). In OAuth mode over
+       HTTP, MultiAuth verifies the token before the request reaches a tool,
+       so this returns the Microsoft token from the proxy sign-in, or the
+       directly passed token when SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN is
+       enabled.
+    2. From the Authorization header, when no auth context is available.
+       MultiAuth rejects requests without an accepted token with 401, so in
+       OAuth mode over HTTP this step is not reached. Whether directly
+       passed tokens are accepted is decided by MultiAuth, not here.
 
     The FastMCP context comes first because, with the OAuth proxy sign-in,
     the Authorization header carries the JWT issued by the proxy, not the
@@ -286,12 +293,13 @@ def _get_sharepoint_client(ctx: Context | None = None) -> SharePointSearchClient
 
     # OAuthモード: リクエストごとに新しいクライアントを作成
     if config.is_oauth_mode:
-        # Get token from Authorization header or FastMCP context
+        # Get the token that FastMCP verified (see _get_token_from_request)
         token = _get_token_from_request(ctx)
         if not token:
             raise ValueError(
                 "OAuth authentication required but no access token available. "
-                "Please provide token via Authorization header or authenticate with FastMCP's OAuth flow."
+                "Sign in through FastMCP's OAuth flow, or pass a token in the Authorization header "
+                "with SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true set on the server."
             )
 
         # SimpleTokenAuthでトークンをラップ
