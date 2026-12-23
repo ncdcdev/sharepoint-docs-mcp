@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Signing in through the FastMCP OAuth flow now shows FastMCP's consent screen before the Microsoft sign-in. The screen shows which MCP client is connecting and where the authorization code will be sent
 
 ### Security
-- Upgraded FastMCP to 3.x (3.2.0 or later) and updated dependencies with security advisories
+- Upgraded FastMCP to 3.x (3.4.17 or later) and updated dependencies with security advisories
 
 ## [0.5.0] - 2026-02-11
 
