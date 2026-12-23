@@ -8,6 +8,7 @@
 - [証明書の作成](#証明書の作成)
 - [Azure ADアプリケーションの設定](#azure-adアプリケーションの設定)
 - [ツール説明文のカスタマイズ](#ツール説明文のカスタマイズ)
+- [リバースプロキシやトンネルの後ろで動かす場合](#リバースプロキシやトンネルの後ろで動かす場合)
 
 ## 環境変数の設定
 
@@ -275,3 +276,15 @@ SHAREPOINT_DISABLED_TOOLS=sharepoint_excel,sharepoint_docs_download
 ```
 
 ツールが無効化されると、MCPサーバーに登録されず、ツール一覧に表示されなくなります。すべての機能を必要としないAIクライアントのコンテキストサイズを削減するのに役立ちます。
+
+## リバースプロキシやトンネルの後ろで動かす場合
+
+サーバーがループバックのアドレス（`--host` のデフォルトの `127.0.0.1` や `localhost`）で待ち受けるとき、FastMCPは `/mcp` とOAuthのエンドポイントを含むすべてのリクエストで `Host` ヘッダーを検査します。受け付けるのは `127.0.0.1`・`localhost`・`::1` とサーバーが待ち受けるアドレスだけで、それ以外の `Host` のリクエストは `421 Misdirected Request` で拒否します。どちらの認証方式でも同じです。Dockerイメージの `0.0.0.0` のように、ほかのアドレスで待ち受けるときは検査しません。
+
+サーバーの前に置いたリバースプロキシやトンネルが、公開しているホスト名を `Host` ヘッダーでそのまま渡す場合（Caddyはデフォルトでそうします。nginxは `proxy_set_header Host $host;` を書いた場合にそうなります）は、そのホスト名を `FASTMCP_HTTP_ALLOWED_HOSTS` に追加してください。値はJSONの配列で書きます。ホスト名だけを書くと、サーバーが起動しません。
+
+```bash
+FASTMCP_HTTP_ALLOWED_HOSTS='["mcp.example.com"]'
+```
+
+FastMCPは `Host` ヘッダーを検査するとき、ブラウザーがPOSTリクエストに付ける `Origin` ヘッダー（OAuthフローの同意画面で承認するときなど）も検査します。プロキシでHTTPSを終端する場合は、プロキシが `X-Forwarded-Proto: https` を送る必要があります。送らないと、サーバーはリクエストをHTTPとして扱い、`403 Forbidden Origin` で拒否します。Caddyはこのヘッダーをデフォルトで送ります。nginxでは `proxy_set_header X-Forwarded-Proto $scheme;` を追加してください。

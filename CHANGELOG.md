@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Breaking**: In OAuth mode, tokens passed directly in the Authorization header are accepted only when `SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true` is set. By default, only tokens issued through the FastMCP OAuth flow are accepted
 - **Breaking**: MCP clients that connected through the FastMCP OAuth flow must sign in again after upgrading, because the server now gives them its own token instead of the Microsoft token, and keeps client registrations in a new location. If a client shows "Client Not Registered", delete the authentication data it saved for this server and connect again. See "Sign-in Data Storage" in [docs/setup.md](docs/setup.md)
+- **Breaking**: When the HTTP server listens on a loopback address (the default `--host 127.0.0.1`), requests whose `Host` header is not `127.0.0.1`, `localhost`, `::1` or the listening address are rejected with 421 Misdirected Request. If a reverse proxy or tunnel passes the public host name to the server, add it to `FASTMCP_HTTP_ALLOWED_HOSTS`. See "Running Behind a Reverse Proxy or Tunnel" in [docs/setup.md](docs/setup.md)
 
 ### Security
 - Upgraded FastMCP to 3.x (3.2.0 or later) and updated dependencies with security advisories

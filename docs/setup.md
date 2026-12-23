@@ -8,6 +8,7 @@ This guide covers the detailed setup process for configuring SharePoint authenti
 - [Certificate Creation](#certificate-creation)
 - [Azure AD Application Setup](#azure-ad-application-setup)
 - [Tool Description Customization](#tool-description-customization)
+- [Running Behind a Reverse Proxy or Tunnel](#running-behind-a-reverse-proxy-or-tunnel)
 
 ## Environment Variables Setup
 
@@ -275,3 +276,15 @@ SHAREPOINT_DISABLED_TOOLS=sharepoint_excel,sharepoint_docs_download
 ```
 
 When a tool is disabled, it is not registered with the MCP server and will not appear in the tool list. This helps reduce context size for AI clients that don't need all features.
+
+## Running Behind a Reverse Proxy or Tunnel
+
+When the server listens on a loopback address (`127.0.0.1`, the default of `--host`, or `localhost`), FastMCP checks the `Host` header of every request, including `/mcp` and the OAuth endpoints. It accepts only `127.0.0.1`, `localhost`, `::1` and the address the server listens on, and rejects any other `Host` with `421 Misdirected Request`. This applies to both authentication modes. When the server listens on another address, such as `0.0.0.0` in the Docker image, FastMCP does not check the header.
+
+If a reverse proxy or tunnel in front of the server passes the public host name in the `Host` header (Caddy does by default, and nginx does with `proxy_set_header Host $host;`), add that host name to `FASTMCP_HTTP_ALLOWED_HOSTS`. Write the value as a JSON array. A plain host name stops the server from starting.
+
+```bash
+FASTMCP_HTTP_ALLOWED_HOSTS='["mcp.example.com"]'
+```
+
+While FastMCP checks the `Host` header, it also checks the `Origin` header that browsers send with POST requests, such as when you approve the consent screen in the OAuth flow. If the proxy terminates HTTPS, it must send `X-Forwarded-Proto: https`. Otherwise the server treats the request as HTTP and rejects it with `403 Forbidden Origin`. Caddy sends this header by default. For nginx, add `proxy_set_header X-Forwarded-Proto $scheme;`.
