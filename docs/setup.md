@@ -242,6 +242,8 @@ curl -X POST http://localhost:8000/mcp \
 
 **Security Consideration**: Ensure your token has the required SharePoint scopes (`https://<tenant>.sharepoint.com/.default`) and manage token validity/refresh yourself. The server does not validate the token's signature or claims and passes it to SharePoint as is. Enable this method only when the server is reachable only from trusted clients.
 
+**Using Both Methods**: When `SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true` is set, a token that the OIDCProxy does not accept is checked as a direct token and accepted. This includes a token that the proxy issued before it lost its sign-in data. The server then returns no 401, so an MCP client that signed in through Method 1 does not sign in again, and its tool calls fail because SharePoint rejects the token. If this happens, delete the authentication data the client saved for this server and connect again.
+
 ## Tool Description Customization
 
 You can customize MCP tool descriptions in Japanese or other languages:
