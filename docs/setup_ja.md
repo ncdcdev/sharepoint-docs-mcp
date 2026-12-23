@@ -211,6 +211,8 @@ rm cert/certificate.csr
 - `/auth/callback` エンドポイントをOAuthコールバックに使用
 - 動的ポート対応（例: http://localhost:6274/oauth/callback）
 
+**サインイン情報の保存先**: FastMCPのOIDCProxyは、登録したMCPクライアントと、サインインごとのトークンを、`$FASTMCP_HOME/oauth-proxy/` 以下の暗号化したファイルに保存します（Linuxのデフォルト: `~/.local/share/fastmcp/oauth-proxy/`）。サーバーがこのファイルを読めないときは、MCPクライアントのサインインし直しが必要です。ファイルが失われたとき（永続ストレージなしでコンテナを作り直した場合など）、ファイルを共有していない別のサーバーインスタンスがリクエストを受けたとき、`SHAREPOINT_OAUTH_CLIENT_SECRET` を変えたとき（暗号化の鍵はこの値から作られます）が該当します。コンテナを再起動してもサインインを保つには、永続ストレージをマウントし、`FASTMCP_HOME` にそのパスを設定してください。MCPクライアントに「Client Not Registered」と表示されたときは、クライアントがこのサーバー用に保存した認証情報を削除してから、接続し直してください。
+
 **方法2: Authorizationヘッダーで直接トークンを渡す（HTTPトランスポート専用）**
 
 テスト、カスタム統合、既存のトークン管理システム向けの高度なシナリオ：

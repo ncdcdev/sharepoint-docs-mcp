@@ -211,6 +211,8 @@ Features:
 - Uses `/auth/callback` endpoint for OAuth callbacks
 - Supports dynamic ports (e.g., http://localhost:6274/oauth/callback)
 
+**Sign-in Data Storage**: FastMCP's OIDCProxy saves the MCP clients it has registered and the tokens from each sign-in in encrypted files under `$FASTMCP_HOME/oauth-proxy/` (default on Linux: `~/.local/share/fastmcp/oauth-proxy/`). MCP clients must sign in again when the server cannot read these files: when the files are lost (for example, when a container is recreated without persistent storage), when a server instance that does not share the files handles the request, or when `SHAREPOINT_OAUTH_CLIENT_SECRET` changes (the encryption key is derived from it). To keep sign-ins across container restarts, mount persistent storage and set `FASTMCP_HOME` to its path. If an MCP client shows "Client Not Registered", delete the authentication data the client saved for this server and connect again.
+
 **Method 2: Direct Token in Authorization Header (HTTP Transport Only)**
 
 For advanced scenarios such as testing, custom integrations, or existing token management systems:
