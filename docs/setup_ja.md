@@ -290,3 +290,12 @@ FASTMCP_HTTP_ALLOWED_HOSTS='["mcp.example.com"]'
 ```
 
 FastMCPは `Host` ヘッダーを検査するとき、ブラウザーがPOSTリクエストに付ける `Origin` ヘッダー（OAuthフローの同意画面で承認するときなど）も検査します。プロキシでHTTPSを終端する場合は、プロキシが `X-Forwarded-Proto: https` を送る必要があります。送らないと、サーバーはリクエストをHTTPとして扱い、`403 Forbidden Origin` で拒否します。Caddyはこのヘッダーをデフォルトで送ります。nginxでは `proxy_set_header X-Forwarded-Proto $scheme;` を追加してください。
+
+プロキシが、公開しているホスト名ではなく転送先のアドレスを `Host` ヘッダーで渡す場合は、`Host` の検査は通りますが、OAuthフローの同意画面での承認が `403 Forbidden Origin` で拒否されます。nginxはデフォルトでそうします。`proxy_pass http://127.0.0.1:8000;` だけを書くと、サーバーには `Host: 127.0.0.1:8000` が届きます。FastMCPは、ブラウザーが送る `Origin`（`https://mcp.example.com`）を、リクエストのスキームと `Host` から作ったオリジンと比べ、一致しないため拒否します。`FASTMCP_HTTP_ALLOWED_HOSTS` の設定や `X-Forwarded-Proto` では直りません。次のどちらかを行ってください。
+
+- プロキシが公開しているホスト名を `Host` ヘッダーで渡すようにし（nginxでは `proxy_set_header Host $host;`）、ここまでの手順どおりに設定します。
+- 公開しているオリジンを `FASTMCP_HTTP_ALLOWED_ORIGINS` に追加します。値はJSONの配列で書きます。配列でない値を書くと、サーバーが起動しません。
+
+```bash
+FASTMCP_HTTP_ALLOWED_ORIGINS='["https://mcp.example.com"]'
+```

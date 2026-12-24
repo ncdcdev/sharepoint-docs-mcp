@@ -290,3 +290,12 @@ FASTMCP_HTTP_ALLOWED_HOSTS='["mcp.example.com"]'
 ```
 
 While FastMCP checks the `Host` header, it also checks the `Origin` header that browsers send with POST requests, such as when you approve the consent screen in the OAuth flow. If the proxy terminates HTTPS, it must send `X-Forwarded-Proto: https`. Otherwise the server treats the request as HTTP and rejects it with `403 Forbidden Origin`. Caddy sends this header by default. For nginx, add `proxy_set_header X-Forwarded-Proto $scheme;`.
+
+If the proxy sends its upstream address in the `Host` header instead of the public host name, the `Host` check passes, but approving the consent screen in the OAuth flow fails with `403 Forbidden Origin`. nginx does this by default: with only `proxy_pass http://127.0.0.1:8000;`, the server receives `Host: 127.0.0.1:8000`. FastMCP compares the `Origin` that the browser sends (`https://mcp.example.com`) with the origin made from the scheme and `Host` of the request, and rejects the request because they differ. Neither `FASTMCP_HTTP_ALLOWED_HOSTS` nor `X-Forwarded-Proto` fixes this. Do one of the following:
+
+- Make the proxy pass the public host name in the `Host` header (for nginx, `proxy_set_header Host $host;`), and configure the server as described above.
+- Add the public origin to `FASTMCP_HTTP_ALLOWED_ORIGINS`. Write the value as a JSON array. A plain value stops the server from starting.
+
+```bash
+FASTMCP_HTTP_ALLOWED_ORIGINS='["https://mcp.example.com"]'
+```
