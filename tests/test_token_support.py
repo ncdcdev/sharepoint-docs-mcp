@@ -4,7 +4,6 @@ import asyncio
 import base64
 import hashlib
 import json
-import logging
 import os
 import re
 import secrets
@@ -399,16 +398,6 @@ class TestCreateAuthProvider:
         access_token = asyncio.run(provider.verify_token("token-from-azure-ad"))
 
         assert access_token is None
-
-    @pytest.mark.unit
-    def test_logs_how_to_allow_direct_tokens_by_default(
-        self, create_oauth_provider, caplog
-    ):
-        """Test that startup logs how to accept direct tokens when SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN is unset"""
-        with caplog.at_level(logging.INFO):
-            create_oauth_provider()
-
-        assert "set SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true" in caplog.text
 
     @pytest.mark.unit
     def test_direct_token_accepted_when_allowed(self, create_oauth_provider):

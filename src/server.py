@@ -167,11 +167,6 @@ def _create_auth_provider():
             direct_token_verifiers.append(
                 SharePointTokenVerifier(required_scopes=required_scopes)
             )
-        else:
-            logging.info(
-                "Tokens passed directly in the Authorization header are rejected with 401. "
-                "To accept them, set SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true."
-            )
 
         return MultiAuth(server=oauth_proxy, verifiers=direct_token_verifiers)
     else:
