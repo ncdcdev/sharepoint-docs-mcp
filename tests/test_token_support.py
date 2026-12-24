@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+from functools import partial
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -21,6 +22,7 @@ from fastmcp.server.auth.oidc_proxy import OIDCConfiguration, OIDCProxy
 from starlette.testclient import TestClient
 
 from src.config import SharePointConfig
+from src.direct_token_verifier import SharePointDirectTokenVerifier
 from src.server import _create_auth_provider, _get_token_from_request, register_tools
 
 TENANT_ID = "test-tenant-id"
@@ -60,7 +62,27 @@ def create_oauth_config(allow_direct_token: str | None = None) -> SharePointConf
 
 
 @pytest.fixture
-def create_oauth_provider(tmp_path, monkeypatch):
+def sharepoint_token_checks(monkeypatch):
+    """Replace SharePoint's answer to the direct token check: it accepts only DIRECT_MICROSOFT_TOKEN
+
+    Returns the tokens that the check sent to SharePoint.
+    """
+    checked_tokens: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        token = request.headers["Authorization"].removeprefix("Bearer ")
+        checked_tokens.append(token)
+        return httpx.Response(200 if token == DIRECT_MICROSOFT_TOKEN else 401)
+
+    monkeypatch.setattr(
+        "src.server.SharePointDirectTokenVerifier",
+        partial(SharePointDirectTokenVerifier, transport=httpx.MockTransport(answer)),
+    )
+    return checked_tokens
+
+
+@pytest.fixture
+def create_oauth_provider(tmp_path, monkeypatch, sharepoint_token_checks):
     """Create the OAuth mode auth provider without fetching the Azure AD OIDC config
 
     The OAuth mode config stays in src.server.config until the test ends,
@@ -401,13 +423,13 @@ class TestCreateAuthProvider:
 
     @pytest.mark.unit
     def test_direct_token_accepted_when_allowed(self, create_oauth_provider):
-        """Test that direct tokens are accepted when SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN is true"""
+        """Test that direct tokens that SharePoint accepts are accepted when SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN is true"""
         provider = create_oauth_provider(allow_direct_token="true")
 
-        access_token = asyncio.run(provider.verify_token("token-from-azure-ad"))
+        access_token = asyncio.run(provider.verify_token(DIRECT_MICROSOFT_TOKEN))
 
         assert access_token is not None
-        assert access_token.token == "token-from-azure-ad"
+        assert access_token.token == DIRECT_MICROSOFT_TOKEN
         # FastMCP rejects requests whose token lacks the required scopes
         assert set(SHAREPOINT_SCOPES) <= set(access_token.scopes)
 
@@ -499,7 +521,7 @@ class TestOAuthModeHttpRequests:
 
     @pytest.mark.unit
     def test_direct_token_sent_to_sharepoint_when_allowed(
-        self, create_oauth_app, search_client_class
+        self, create_oauth_app, search_client_class, sharepoint_token_checks
     ):
         """Test that a token passed directly reaches SharePoint when SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN is true
 
@@ -513,6 +535,47 @@ class TestOAuthModeHttpRequests:
         assert response.status_code == 200
         assert _tool_result(response)["isError"] is False
         assert _token_sent_to_sharepoint(search_client_class) == DIRECT_MICROSOFT_TOKEN
+        assert sharepoint_token_checks == [DIRECT_MICROSOFT_TOKEN]
+
+    @pytest.mark.unit
+    def test_direct_token_rejected_when_sharepoint_rejects_it(
+        self, create_oauth_app, search_client_class, sharepoint_token_checks
+    ):
+        """Test that a token SharePoint rejects gets 401 even when SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN is true"""
+        app = create_oauth_app(allow_direct_token="true")
+
+        with TestClient(app, base_url=SERVER_BASE_URL) as client:
+            response = _call_search_tool(client, "not-a-sharepoint-token")
+
+        assert response.status_code == 401
+        search_client_class.assert_not_called()
+        assert sharepoint_token_checks == ["not-a-sharepoint-token"]
+
+    @pytest.mark.unit
+    def test_proxy_jwt_the_proxy_no_longer_accepts_gets_401_when_direct_token_allowed(
+        self,
+        create_oauth_app,
+        search_client_class,
+        sharepoint_token_checks,
+        tmp_path,
+        monkeypatch,
+    ):
+        """Test that a proxy JWT gets 401 after the server loses its sign-in data, so that the MCP client signs in again
+
+        The JWT signing key comes from the client secret and stays the same, but the
+        sign-in data under a new FastMCP home directory no longer has the token.
+        """
+        with TestClient(create_oauth_app(), base_url=SERVER_BASE_URL) as client:
+            proxy_jwt = _sign_in_through_proxy(client)
+
+        monkeypatch.setattr(fastmcp.settings, "home", tmp_path / "sign-in-data-lost")
+        app = create_oauth_app(allow_direct_token="true")
+        with TestClient(app, base_url=SERVER_BASE_URL) as client:
+            response = _call_search_tool(client, proxy_jwt)
+
+        assert response.status_code == 401
+        search_client_class.assert_not_called()
+        assert sharepoint_token_checks == [proxy_jwt]
 
     @pytest.mark.unit
     def test_request_without_token_rejected_when_direct_token_allowed(
@@ -530,9 +593,16 @@ class TestOAuthModeHttpRequests:
     @pytest.mark.unit
     @pytest.mark.parametrize("allow_direct_token", [None, "true"])
     def test_microsoft_token_sent_to_sharepoint_after_proxy_sign_in(
-        self, create_oauth_app, search_client_class, allow_direct_token
+        self,
+        create_oauth_app,
+        search_client_class,
+        sharepoint_token_checks,
+        allow_direct_token,
     ):
-        """Test that SharePoint receives the Microsoft token, not the JWT the proxy gave the MCP client"""
+        """Test that SharePoint receives the Microsoft token, not the JWT the proxy gave the MCP client
+
+        The proxy accepts its own JWT, so the direct token check doesn't ask SharePoint.
+        """
         app = create_oauth_app(allow_direct_token)
 
         with TestClient(app, base_url=SERVER_BASE_URL) as client:
@@ -546,3 +616,4 @@ class TestOAuthModeHttpRequests:
             _token_sent_to_sharepoint(search_client_class)
             == MICROSOFT_TOKEN_FROM_SIGN_IN
         )
+        assert sharepoint_token_checks == []
