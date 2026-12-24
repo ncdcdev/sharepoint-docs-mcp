@@ -104,7 +104,7 @@ SHAREPOINT_OAUTH_SERVER_BASE_URL=http://localhost:8000
 # SHAREPOINT_OAUTH_ALLOWED_REDIRECT_URIS=https://claude.ai/*,https://*.anthropic.com/*
 
 # Accept tokens passed directly in the Authorization header (Method 2 in "Authentication Flow")
-# Tokens are not validated, so enable only when the server is reachable only from trusted clients
+# Tokens are accepted only when SharePoint accepts them. Enable only when the server is reachable only from trusted clients
 # Default: false (only tokens issued through the FastMCP OAuth flow are accepted)
 # SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true
 ```
@@ -240,9 +240,9 @@ curl -X POST http://localhost:8000/mcp \
 
 **Note**: Standard MCP clients (Claude Desktop, etc.) use stdio transport and cannot use this method. Use Method 1 (FastMCP OAuth Flow) for standard MCP clients.
 
-**Security Consideration**: Ensure your token has the required SharePoint scopes (`https://<tenant>.sharepoint.com/.default`) and manage token validity/refresh yourself. The server does not validate the token's signature or claims and passes it to SharePoint as is. With this method enabled, any non-empty string passes authentication as a Bearer token. Tool calls fail unless SharePoint accepts the token, but anyone who can reach the server can start an MCP session and list the tools. Enable this method only when the server is reachable only from trusted clients, and do not enable it when the server's port is exposed to other networks. For example, the Dockerfile in this repository listens on `0.0.0.0`, and `compose.yaml` publishes port 8000 on the host.
+**Security Consideration**: Ensure your token has the required SharePoint scopes (`https://<tenant>.sharepoint.com/.default`) and manage token validity/refresh yourself. The server does not read the token's signature or claims, because the token is issued for SharePoint and Microsoft asks apps not to validate or read tokens for APIs they don't own. Instead, before accepting a token, the server sends it to the SharePoint root site (`<SHAREPOINT_BASE_URL>/_api/web`) and lets SharePoint decide. If SharePoint returns 2xx, or 403 (the token is valid but the user can't open the root site), the server accepts the token and doesn't check it again for 5 minutes. If SharePoint returns 401, the server rejects the request with 401. If SharePoint returns another status or can't be reached, the server also rejects the request with 401 and checks the token again on the next request. So the first request with a new token waits for one extra request to SharePoint. Anyone who has a token that SharePoint accepts for your tenant can use this server, and each request with a token that SharePoint rejects causes one request to SharePoint. Enable this method only when the server is reachable only from trusted clients, and do not enable it when the server's port is exposed to other networks. For example, the Dockerfile in this repository listens on `0.0.0.0`, and `compose.yaml` publishes port 8000 on the host.
 
-**Using Both Methods**: When `SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true` is set, a token that the OIDCProxy does not accept is checked as a direct token and accepted. This includes a token that the proxy issued before it lost its sign-in data. The server then returns no 401, so an MCP client that signed in through Method 1 does not sign in again, and its tool calls fail because SharePoint rejects the token. If this happens, delete the authentication data the client saved for this server and connect again.
+**Using Both Methods**: When `SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true` is set, a token that the OIDCProxy does not accept is checked as a direct token. SharePoint rejects a token that the proxy issued before it lost its sign-in data, so the server returns 401, and an MCP client that signed in through Method 1 can sign in again. If the client then shows "Client Not Registered", see "Sign-in Data Storage" above.
 
 ## Tool Description Customization
 
