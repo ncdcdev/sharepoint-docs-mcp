@@ -46,6 +46,11 @@ class SharePointConfig:
         self.oauth_allowed_redirect_uris = os.getenv(
             "SHAREPOINT_OAUTH_ALLOWED_REDIRECT_URIS"
         )
+        # Authorizationヘッダーで直接渡されたトークンを、OAuthプロキシのサインインを経ずに受け付けるか
+        # トークンの署名やクレームは検証しないため、信頼できるクライアントだけが届く環境でのみ有効にする
+        self.oauth_allow_direct_token = (
+            os.getenv("SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN", "false").lower() == "true"
+        )
 
         # 検索設定
         self.default_max_results = int(

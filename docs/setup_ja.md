@@ -8,6 +8,7 @@
 - [証明書の作成](#証明書の作成)
 - [Azure ADアプリケーションの設定](#azure-adアプリケーションの設定)
 - [ツール説明文のカスタマイズ](#ツール説明文のカスタマイズ)
+- [リバースプロキシやトンネルの後ろで動かす場合](#リバースプロキシやトンネルの後ろで動かす場合)
 
 ## 環境変数の設定
 
@@ -101,6 +102,11 @@ SHAREPOINT_OAUTH_SERVER_BASE_URL=http://localhost:8000
 # SHAREPOINT_OAUTH_ALLOWED_REDIRECT_URIS=http://localhost:*,http://127.0.0.1:*
 # 本番環境用（例: Claude.ai統合）:
 # SHAREPOINT_OAUTH_ALLOWED_REDIRECT_URIS=https://claude.ai/*,https://*.anthropic.com/*
+
+# Authorizationヘッダーで直接渡されたトークンを受け付ける（「認証フロー」の方法2）
+# トークンを検証しないため、信頼できるクライアントだけがサーバーに届く環境でのみ有効にしてください
+# デフォルト: false（FastMCP OAuthフローで発行したトークンだけを受け付ける）
+# SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true
 ```
 
 ## 証明書の作成
@@ -206,12 +212,15 @@ rm cert/certificate.csr
 - `/auth/callback` エンドポイントをOAuthコールバックに使用
 - 動的ポート対応（例: http://localhost:6274/oauth/callback）
 
+**サインイン情報の保存先**: FastMCPのOIDCProxyは、登録したMCPクライアントと、サインインごとのトークンを、`$FASTMCP_HOME/oauth-proxy/` 以下の暗号化したファイルに保存します（Linuxのデフォルト: `~/.local/share/fastmcp/oauth-proxy/`）。サーバーがこのファイルを読めないときは、MCPクライアントのサインインし直しが必要です。ファイルが失われたとき（永続ストレージなしでコンテナを作り直した場合など）、ファイルを共有していない別のサーバーインスタンスがリクエストを受けたとき、`SHAREPOINT_OAUTH_CLIENT_SECRET` を変えたとき（暗号化の鍵はこの値から作られます）が該当します。0.5.2以前のバージョンから更新したときも、そのバージョンで接続していたMCPクライアントはサインインし直す必要があります。0.5.2以前は登録情報を別の場所に保存し、クライアントにMicrosoftのトークンを渡していたためです。コンテナを再起動してもサインインを保つには、永続ストレージをマウントし、`FASTMCP_HOME` にそのパスを設定してください。MCPクライアントに「Client Not Registered」と表示されたときは、クライアントがこのサーバー用に保存した認証情報を削除してから、接続し直してください。
+
 **方法2: Authorizationヘッダーで直接トークンを渡す（HTTPトランスポート専用）**
 
 テスト、カスタム統合、既存のトークン管理システム向けの高度なシナリオ：
 
 **重要**: この方法は `--transport http` モードが必要です。stdioモード（Claude Desktopなどの標準MCPクライアントで使用）では利用できません。
 
+- `SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true` を設定する（デフォルトでは無効）
 - 外部でアクセストークンを取得（Azure CLI、カスタムスクリプトなど）
 - HTTP経由でMCPツールを呼び出す際に `Authorization: Bearer <token>` HTTPヘッダーでトークンを渡す
 - サーバーはOAuthフローを実行せず、提供されたトークンを直接使用
@@ -231,7 +240,9 @@ curl -X POST http://localhost:8000/mcp \
 
 **注意**: 標準MCPクライアント（Claude Desktopなど）はstdioトランスポートを使用するため、この方法は使用できません。標準MCPクライアントには方法1（FastMCP OAuthフロー）を使用してください。
 
-**セキュリティ上の注意**: トークンが必要なSharePointスコープ（`https://<tenant>.sharepoint.com/.default`）を持つことを確認し、トークンの有効性と更新を自分で管理してください。
+**セキュリティ上の注意**: トークンが必要なSharePointスコープ（`https://<tenant>.sharepoint.com/.default`）を持つことを確認し、トークンの有効性と更新を自分で管理してください。サーバーはトークンの署名やクレームを検証せず、そのままSharePointに渡します。この方法を有効にすると、空でない文字列であれば何でもBearerトークンとして認証を通ります。ツールの呼び出しはSharePointがトークンを受け付けない限り失敗しますが、サーバーに届く相手なら誰でも、MCPのセッションを開始してツール一覧を取得できます。この方法は、信頼できるクライアントだけがサーバーに届く環境でのみ有効にし、サーバーのポートをほかのネットワークに公開している構成では有効にしないでください。たとえば、このリポジトリのDockerfileは `0.0.0.0` で待ち受け、`compose.yaml` はホストの8000番ポートを公開します。
+
+**両方の方法を使う場合**: `SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true` を設定すると、OIDCProxyが受け付けなかったトークンは、直接渡したトークンとして扱われて受理されます。サインイン情報を失う前にプロキシが発行したトークンも含まれます。このときサーバーは401を返さないため、方法1でサインインしたMCPクライアントはサインインし直さず、SharePointがトークンを拒否してツールの呼び出しが失敗します。この場合は、クライアントがこのサーバー用に保存した認証情報を削除してから、接続し直してください。
 
 ## ツール説明文のカスタマイズ
 
@@ -267,3 +278,24 @@ SHAREPOINT_DISABLED_TOOLS=sharepoint_excel,sharepoint_docs_download
 ```
 
 ツールが無効化されると、MCPサーバーに登録されず、ツール一覧に表示されなくなります。すべての機能を必要としないAIクライアントのコンテキストサイズを削減するのに役立ちます。
+
+## リバースプロキシやトンネルの後ろで動かす場合
+
+サーバーがループバックのアドレス（`--host` のデフォルトの `127.0.0.1` や `localhost`）で待ち受けるとき、FastMCPは `/mcp` とOAuthのエンドポイントを含むすべてのリクエストで `Host` ヘッダーを検査します。受け付けるのは `127.0.0.1`・`localhost`・`::1` とサーバーが待ち受けるアドレスだけで、それ以外の `Host` のリクエストは `421 Misdirected Request` で拒否します。どちらの認証方式でも同じです。Dockerイメージの `0.0.0.0` のように、ほかのアドレスで待ち受けるときは検査しません。
+
+サーバーの前に置いたリバースプロキシやトンネルが、公開しているホスト名を `Host` ヘッダーでそのまま渡す場合（Caddyはデフォルトでそうします。nginxは `proxy_set_header Host $host;` を書いた場合にそうなります）は、そのホスト名を `FASTMCP_HTTP_ALLOWED_HOSTS` に追加してください。値はJSONの配列で書きます。ホスト名だけを書くと、サーバーが起動しません。
+
+```bash
+FASTMCP_HTTP_ALLOWED_HOSTS='["mcp.example.com"]'
+```
+
+FastMCPは `Host` ヘッダーを検査するとき、ブラウザーがPOSTリクエストに付ける `Origin` ヘッダー（OAuthフローの同意画面で承認するときなど）も検査します。プロキシでHTTPSを終端する場合は、プロキシが `X-Forwarded-Proto: https` を送る必要があります。送らないと、サーバーはリクエストをHTTPとして扱い、`403 Forbidden Origin` で拒否します。Caddyはこのヘッダーをデフォルトで送ります。nginxでは `proxy_set_header X-Forwarded-Proto $scheme;` を追加してください。
+
+プロキシが、公開しているホスト名ではなく転送先のアドレスを `Host` ヘッダーで渡す場合は、`Host` の検査は通りますが、OAuthフローの同意画面での承認が `403 Forbidden Origin` で拒否されます。nginxはデフォルトでそうします。`proxy_pass http://127.0.0.1:8000;` だけを書くと、サーバーには `Host: 127.0.0.1:8000` が届きます。FastMCPは、ブラウザーが送る `Origin`（`https://mcp.example.com`）を、リクエストのスキームと `Host` から作ったオリジンと比べ、一致しないため拒否します。`FASTMCP_HTTP_ALLOWED_HOSTS` の設定や `X-Forwarded-Proto` では直りません。次のどちらかを行ってください。
+
+- プロキシが公開しているホスト名を `Host` ヘッダーで渡すようにし（nginxでは `proxy_set_header Host $host;`）、ここまでの手順どおりに設定します。
+- 公開しているオリジンを `FASTMCP_HTTP_ALLOWED_ORIGINS` に追加します。値はJSONの配列で書きます。配列でない値を書くと、サーバーが起動しません。
+
+```bash
+FASTMCP_HTTP_ALLOWED_ORIGINS='["https://mcp.example.com"]'
+```

@@ -2,13 +2,12 @@ import base64
 import logging
 import sys
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlparse, urlsplit, urlunsplit
+from urllib.parse import urlparse
 
 from fastmcp import Context, FastMCP
-from fastmcp.server.auth import AccessToken, TokenVerifier
+from fastmcp.server.auth import AccessToken, MultiAuth, TokenVerifier
 from fastmcp.server.auth.oidc_proxy import OIDCProxy
 from fastmcp.server.dependencies import get_access_token, get_http_request
-from mcp.server.auth.provider import AuthorizationParams
 
 from src.config import config
 from src.error_messages import handle_sharepoint_error
@@ -21,23 +20,24 @@ class SharePointTokenVerifier(TokenVerifier):
     """Simple token verifier for SharePoint OAuth tokens
 
     Since SharePoint tokens have a different audience than Graph API,
-    we cannot validate them via Microsoft Graph API. Instead, we trust
-    that the token was issued by Azure AD through the OAuth flow.
+    we cannot validate them via Microsoft Graph API.
 
-    The security is maintained by:
-    1. OAuth flow validates the user with Azure AD
-    2. Token is issued directly by Azure AD (no third party)
-    3. PKCE ensures token cannot be intercepted
-    4. Token is only used within the same session
+    This verifier is used in two places:
+    1. Inside the OIDC proxy, for the Microsoft token that the proxy obtained
+       through its own OAuth flow with Azure AD (PKCE)
+    2. When SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN is enabled, for tokens passed
+       directly in the Authorization header. Nothing guarantees where such a
+       token came from, so enable it only when the server is reachable only
+       from trusted clients.
 
     Note:
-        This is a simplified verifier that trusts the OAuth flow and does not perform
-        cryptographic validation of the token. No signature or claims are checked.
-        Use with caution and only in environments where the OAuth flow is strictly controlled.
+        This is a simplified verifier that does not perform cryptographic
+        validation of the token. No signature or claims are checked.
+        SharePoint rejects invalid tokens when the tools call its API.
     """
 
     async def verify_token(self, token: str) -> AccessToken | None:
-        """Accept any non-empty token from Azure AD OAuth flow"""
+        """Accept any non-empty token"""
         if not token or not isinstance(token, str):
             return None
 
@@ -45,12 +45,10 @@ class SharePointTokenVerifier(TokenVerifier):
         # TODO: Consider adding minimal claim validation (e.g., issuer, expiration) if possible,
         # even without signature verification.
         logging.warning(
-            "Accepting SharePoint token without full cryptographic validation. "
-            "This relies on the security of the OIDC proxy flow."
+            "Accepting SharePoint token without full cryptographic validation."
         )
 
         # Create AccessToken with minimal validation
-        # The token was obtained through secure OAuth flow, so we trust it
         return AccessToken(
             token=token,
             client_id="azure-ad-sharepoint",
@@ -60,12 +58,7 @@ class SharePointTokenVerifier(TokenVerifier):
 
 
 class AzureOIDCProxyForSharePoint(OIDCProxy):
-    """Custom OIDC Proxy for Azure AD that removes unsupported 'resource' parameter
-
-    Azure AD v2.0 doesn't support the 'resource' parameter (RFC 8707).
-    This custom provider overrides the authorize method to remove it and
-    uses SharePointTokenVerifier for token validation.
-    """
+    """Custom OIDC Proxy for Azure AD that uses SharePointTokenVerifier for token validation"""
 
     def get_token_verifier(
         self,
@@ -85,38 +78,15 @@ class AzureOIDCProxyForSharePoint(OIDCProxy):
             required_scopes=required_scopes or self.required_scopes or []
         )
 
-    async def authorize(
-        self,
-        client,
-        params: AuthorizationParams,
-    ) -> str:
-        """Override authorize to remove resource parameter (Azure AD v2.0 doesn't support it)"""
-        # Get the standard authorization URL from parent class
-        upstream_url = await super().authorize(client, params)
+    def _translate_scopes_from_idp(self, scopes: list[str]) -> list[str]:
+        """Keep the requested scopes instead of the scopes Azure AD returns
 
-        # Parse the URL to check for 'resource' parameter
-        parsed = urlsplit(upstream_url)
-        query_params = parse_qs(parsed.query, keep_blank_values=True)
-
-        # If 'resource' parameter doesn't exist, return URL as-is
-        if "resource" not in query_params:
-            return upstream_url
-
-        # Remove 'resource' parameter (Azure AD v2.0 doesn't support RFC 8707)
-        del query_params["resource"]
-
-        # Rebuild query string (urlencode with doseq=True handles list values)
-        new_query = urlencode(
-            query_params,
-            doseq=True,
-        )
-
-        # Reconstruct and return the URL
-        return str(
-            urlunsplit(
-                (parsed.scheme, parsed.netloc, parsed.path, new_query, parsed.fragment)
-            )
-        )
+        The proxy stores these scopes and sends them to Azure AD when the client
+        refreshes. The scopes Azure AD returns can differ from the request (for
+        example, individual SharePoint scopes without offline_access), and then
+        refresh fails with invalid_scope or sends Azure AD different scopes.
+        """
+        return list(self.required_scopes or [])
 
 
 class SimpleTokenAuth:
@@ -160,7 +130,6 @@ def _create_auth_provider():
         # Azure AD OIDC configuration URL (v2.0)
         config_url = f"https://login.microsoftonline.com/{config.tenant_id}/v2.0/.well-known/openid-configuration"
 
-        # Use custom OIDC Proxy that removes unsupported 'resource' parameter for Azure AD v2.0
         allowed_uris = config.get_oauth_allowed_redirect_uris()
         logging.info(f"OAuth allowed redirect URIs: {allowed_uris}")
         if allowed_uris == []:
@@ -169,19 +138,37 @@ def _create_auth_provider():
                 "No client redirect URIs will be allowed, which will likely cause authentication to fail."
             )
 
-        return AzureOIDCProxyForSharePoint(
+        required_scopes = [
+            f"https://{tenant_name}.sharepoint.com/.default",  # SharePoint API access
+            "offline_access",  # Refresh token support
+        ]
+        oauth_proxy = AzureOIDCProxyForSharePoint(
             config_url=config_url,
             client_id=config.oauth_client_id,
             client_secret=config.oauth_client_secret,
             base_url=config.oauth_server_base_url,
             redirect_path="/auth/callback",
-            required_scopes=[
-                f"https://{tenant_name}.sharepoint.com/.default",  # SharePoint API access
-                "offline_access",  # Refresh token support
-            ],
+            required_scopes=required_scopes,
             # Allow MCP client redirect URIs from environment configuration
             allowed_client_redirect_uris=allowed_uris,
+            # Azure AD v2.0 doesn't support the 'resource' parameter (RFC 8707)
+            forward_resource=False,
         )
+
+        # MultiAuth tries the proxy first, then the direct token verifier if enabled
+        direct_token_verifiers: list[TokenVerifier] = []
+        if config.oauth_allow_direct_token:
+            logging.warning(
+                "SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN is enabled. Tokens passed directly "
+                "in the Authorization header are accepted without validation. "
+                "Enable this only when the server is reachable only from trusted clients."
+            )
+            # The verifier grants the required scopes so that FastMCP's scope check passes
+            direct_token_verifiers.append(
+                SharePointTokenVerifier(required_scopes=required_scopes)
+            )
+
+        return MultiAuth(server=oauth_proxy, verifiers=direct_token_verifiers)
     else:
         # Certificate mode: No MCP server authentication
         return None
@@ -238,11 +225,22 @@ def _get_auth_client() -> SharePointCertificateAuth | None:
 
 
 def _get_token_from_request(ctx: Context | None = None) -> str | None:
-    """Get token from Authorization header or FastMCP context
+    """Get token from FastMCP context or Authorization header
 
     Tries to get token in the following order:
-    1. From Authorization header (direct token approach)
-    2. From FastMCP's OAuth flow (get_access_token)
+    1. From FastMCP's auth context (get_access_token). In OAuth mode over
+       HTTP, MultiAuth verifies the token before the request reaches a tool,
+       so this returns the Microsoft token from the proxy sign-in, or the
+       directly passed token when SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN is
+       enabled.
+    2. From the Authorization header, when no auth context is available.
+       MultiAuth rejects requests without an accepted token with 401, so in
+       OAuth mode over HTTP this step is not reached. Whether directly
+       passed tokens are accepted is decided by MultiAuth, not here.
+
+    The FastMCP context comes first because, with the OAuth proxy sign-in,
+    the Authorization header carries the JWT issued by the proxy, not the
+    Microsoft token for SharePoint.
 
     Args:
         ctx: FastMCP context (optional)
@@ -250,7 +248,11 @@ def _get_token_from_request(ctx: Context | None = None) -> str | None:
     Returns:
         Token string if available, None otherwise
     """
-    # Try to get from HTTP header first (direct token)
+    access_token = get_access_token()
+    if access_token:
+        logging.info("Token retrieved from FastMCP OAuth context")
+        return access_token.token
+
     if ctx:
         try:
             request = get_http_request()
@@ -269,12 +271,6 @@ def _get_token_from_request(ctx: Context | None = None) -> str | None:
                     return token
                 else:
                     logging.warning("Empty token in Authorization header")
-
-    # Fallback to FastMCP's OAuth flow token
-    access_token = get_access_token()
-    if access_token:
-        logging.info("Token retrieved from FastMCP OAuth context")
-        return access_token.token
 
     return None
 
@@ -302,12 +298,13 @@ def _get_sharepoint_client(ctx: Context | None = None) -> SharePointSearchClient
 
     # OAuthモード: リクエストごとに新しいクライアントを作成
     if config.is_oauth_mode:
-        # Get token from Authorization header or FastMCP context
+        # Get the token that FastMCP verified (see _get_token_from_request)
         token = _get_token_from_request(ctx)
         if not token:
             raise ValueError(
                 "OAuth authentication required but no access token available. "
-                "Please provide token via Authorization header or authenticate with FastMCP's OAuth flow."
+                "Sign in through FastMCP's OAuth flow, or pass a token in the Authorization header "
+                "with SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true set on the server."
             )
 
         # SimpleTokenAuthでトークンをラップ

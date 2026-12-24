@@ -8,6 +8,7 @@ This guide covers the detailed setup process for configuring SharePoint authenti
 - [Certificate Creation](#certificate-creation)
 - [Azure AD Application Setup](#azure-ad-application-setup)
 - [Tool Description Customization](#tool-description-customization)
+- [Running Behind a Reverse Proxy or Tunnel](#running-behind-a-reverse-proxy-or-tunnel)
 
 ## Environment Variables Setup
 
@@ -101,6 +102,11 @@ SHAREPOINT_OAUTH_SERVER_BASE_URL=http://localhost:8000
 # SHAREPOINT_OAUTH_ALLOWED_REDIRECT_URIS=http://localhost:*,http://127.0.0.1:*
 # For production (e.g., Claude.ai integration):
 # SHAREPOINT_OAUTH_ALLOWED_REDIRECT_URIS=https://claude.ai/*,https://*.anthropic.com/*
+
+# Accept tokens passed directly in the Authorization header (Method 2 in "Authentication Flow")
+# Tokens are not validated, so enable only when the server is reachable only from trusted clients
+# Default: false (only tokens issued through the FastMCP OAuth flow are accepted)
+# SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true
 ```
 
 ## Certificate Creation
@@ -206,12 +212,15 @@ Features:
 - Uses `/auth/callback` endpoint for OAuth callbacks
 - Supports dynamic ports (e.g., http://localhost:6274/oauth/callback)
 
+**Sign-in Data Storage**: FastMCP's OIDCProxy saves the MCP clients it has registered and the tokens from each sign-in in encrypted files under `$FASTMCP_HOME/oauth-proxy/` (default on Linux: `~/.local/share/fastmcp/oauth-proxy/`). MCP clients must sign in again when the server cannot read these files: when the files are lost (for example, when a container is recreated without persistent storage), when a server instance that does not share the files handles the request, or when `SHAREPOINT_OAUTH_CLIENT_SECRET` changes (the encryption key is derived from it). MCP clients that connected to version 0.5.2 or earlier must also sign in again after the upgrade, because those versions kept client registrations in a different location and gave clients the Microsoft token. To keep sign-ins across container restarts, mount persistent storage and set `FASTMCP_HOME` to its path. If an MCP client shows "Client Not Registered", delete the authentication data the client saved for this server and connect again.
+
 **Method 2: Direct Token in Authorization Header (HTTP Transport Only)**
 
 For advanced scenarios such as testing, custom integrations, or existing token management systems:
 
 **Important**: This method requires `--transport http` mode. It is not available in stdio mode (used by Claude Desktop and similar MCP clients).
 
+- Set `SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true` (disabled by default)
 - Acquire an access token externally (e.g., via Azure CLI, custom script)
 - Pass the token in the `Authorization: Bearer <token>` HTTP header when calling MCP tools via HTTP
 - The server uses the provided token directly without performing the OAuth flow
@@ -231,7 +240,9 @@ curl -X POST http://localhost:8000/mcp \
 
 **Note**: Standard MCP clients (Claude Desktop, etc.) use stdio transport and cannot use this method. Use Method 1 (FastMCP OAuth Flow) for standard MCP clients.
 
-**Security Consideration**: Ensure your token has the required SharePoint scopes (`https://<tenant>.sharepoint.com/.default`) and manage token validity/refresh yourself.
+**Security Consideration**: Ensure your token has the required SharePoint scopes (`https://<tenant>.sharepoint.com/.default`) and manage token validity/refresh yourself. The server does not validate the token's signature or claims and passes it to SharePoint as is. With this method enabled, any non-empty string passes authentication as a Bearer token. Tool calls fail unless SharePoint accepts the token, but anyone who can reach the server can start an MCP session and list the tools. Enable this method only when the server is reachable only from trusted clients, and do not enable it when the server's port is exposed to other networks. For example, the Dockerfile in this repository listens on `0.0.0.0`, and `compose.yaml` publishes port 8000 on the host.
+
+**Using Both Methods**: When `SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true` is set, a token that the OIDCProxy does not accept is checked as a direct token and accepted. This includes a token that the proxy issued before it lost its sign-in data. The server then returns no 401, so an MCP client that signed in through Method 1 does not sign in again, and its tool calls fail because SharePoint rejects the token. If this happens, delete the authentication data the client saved for this server and connect again.
 
 ## Tool Description Customization
 
@@ -267,3 +278,24 @@ SHAREPOINT_DISABLED_TOOLS=sharepoint_excel,sharepoint_docs_download
 ```
 
 When a tool is disabled, it is not registered with the MCP server and will not appear in the tool list. This helps reduce context size for AI clients that don't need all features.
+
+## Running Behind a Reverse Proxy or Tunnel
+
+When the server listens on a loopback address (`127.0.0.1`, the default of `--host`, or `localhost`), FastMCP checks the `Host` header of every request, including `/mcp` and the OAuth endpoints. It accepts only `127.0.0.1`, `localhost`, `::1` and the address the server listens on, and rejects any other `Host` with `421 Misdirected Request`. This applies to both authentication modes. When the server listens on another address, such as `0.0.0.0` in the Docker image, FastMCP does not check the header.
+
+If a reverse proxy or tunnel in front of the server passes the public host name in the `Host` header (Caddy does by default, and nginx does with `proxy_set_header Host $host;`), add that host name to `FASTMCP_HTTP_ALLOWED_HOSTS`. Write the value as a JSON array. A plain host name stops the server from starting.
+
+```bash
+FASTMCP_HTTP_ALLOWED_HOSTS='["mcp.example.com"]'
+```
+
+While FastMCP checks the `Host` header, it also checks the `Origin` header that browsers send with POST requests, such as when you approve the consent screen in the OAuth flow. If the proxy terminates HTTPS, it must send `X-Forwarded-Proto: https`. Otherwise the server treats the request as HTTP and rejects it with `403 Forbidden Origin`. Caddy sends this header by default. For nginx, add `proxy_set_header X-Forwarded-Proto $scheme;`.
+
+If the proxy sends its upstream address in the `Host` header instead of the public host name, the `Host` check passes, but approving the consent screen in the OAuth flow fails with `403 Forbidden Origin`. nginx does this by default: with only `proxy_pass http://127.0.0.1:8000;`, the server receives `Host: 127.0.0.1:8000`. FastMCP compares the `Origin` that the browser sends (`https://mcp.example.com`) with the origin made from the scheme and `Host` of the request, and rejects the request because they differ. Neither `FASTMCP_HTTP_ALLOWED_HOSTS` nor `X-Forwarded-Proto` fixes this. Do one of the following:
+
+- Make the proxy pass the public host name in the `Host` header (for nginx, `proxy_set_header Host $host;`), and configure the server as described above.
+- Add the public origin to `FASTMCP_HTTP_ALLOWED_ORIGINS`. Write the value as a JSON array. A plain value stops the server from starting.
+
+```bash
+FASTMCP_HTTP_ALLOWED_ORIGINS='["https://mcp.example.com"]'
+```

@@ -50,6 +50,13 @@ def main(
                 "OAuth authentication mode enabled. "
                 "FastMCP AzureProvider handles authentication via /auth/callback endpoint."
             )
+            # Logged here, not in _create_auth_provider, because that runs when
+            # src.server is imported, before setup_logging() enables INFO logs
+            if not config.oauth_allow_direct_token:
+                logging.info(
+                    "Tokens passed directly in the Authorization header are rejected with 401. "
+                    "To accept them, set SHAREPOINT_OAUTH_ALLOW_DIRECT_TOKEN=true."
+                )
 
         # HTTPサーバー起動
         mcp.run(transport="http", host=host, port=port)
