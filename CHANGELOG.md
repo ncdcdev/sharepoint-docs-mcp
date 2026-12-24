@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - Upgraded FastMCP to 3.x (3.4.17 or later) and updated dependencies with security advisories
+- Fixed CVE-2026-27124 ([GHSA-rww4-4w9c-7733](https://github.com/advisories/GHSA-rww4-4w9c-7733), high severity), which affects OAuth mode. Before FastMCP 3.2.0, the OAuth proxy did not check that the browser returning from the Microsoft sign-in had approved the MCP client. An attacker could get a signed-in user to open a crafted sign-in link and receive a token for this server tied to that user's account. Certificate mode is not affected
 
 ## [0.5.0] - 2026-02-11
 
